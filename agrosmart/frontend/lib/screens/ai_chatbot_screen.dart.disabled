@@ -1,0 +1,1452 @@
+import 'package:flutter/material.dart';
+import '../theme/app_theme.dart';
+import 'package:http/http.dart' as http;
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:image_picker/image_picker.dart';
+import 'dart:io';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class AIChatbotScreen extends StatefulWidget {
+  final String? initialDataForSimplifier;
+
+  const AIChatbotScreen({super.key, this.initialDataForSimplifier});
+
+  @override
+  State<AIChatbotScreen> createState() => _AIChatbotScreenState();
+}
+
+class _AIChatbotScreenState extends State<AIChatbotScreen>
+    with TickerProviderStateMixin {
+  // Core chat state
+  String _apiKey = '';
+  bool _apiKeyStored = false;
+  final List<ChatMessage> _messages = [];
+  final TextEditingController _inputController = TextEditingController();
+  bool _loading = false;
+  String _error = '';
+  final ScrollController _scrollController = ScrollController();
+
+  // Crop Doctor states
+  File? _selectedImage;
+  String _imageBase64 = '';
+  bool _isModalOpen = false;
+  String _analysis = '';
+  bool _analyzing = false;
+
+  // Planting Scheduler states
+  bool _isSchedulerOpen = false;
+  String _cropName = '';
+  String _location = '';
+  String _schedule = '';
+  bool _generatingSchedule = false;
+
+  // Market Watch states
+  bool _isMarketWatchOpen = false;
+  String _marketCropName = '';
+  String _marketLocation = '';
+  String _marketAnalysis = '';
+  bool _generatingAnalysis = false;
+
+  // Weather Advisor states
+  bool _isWeatherAdvisorOpen = false;
+  String _weatherLocation = '';
+  String _weatherReport = '';
+  bool _generatingReport = false;
+
+  // Fertilizer Calculator states
+  bool _isFertilizerCalcOpen = false;
+  String _fertilizerCrop = '';
+  String _growthStage = '';
+  String _area = '';
+  String _calculation = '';
+  bool _calculating = false;
+
+  // Data Simplifier states
+  bool _isDataSimplifierOpen = false;
+  String _appDataText = '';
+  String _simplifiedData = '';
+  bool _simplifying = false;
+
+  final ImagePicker _picker = ImagePicker();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadApiKey();
+    _appDataText = widget.initialDataForSimplifier ?? '';
+  }
+
+  Future<void> _loadApiKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    final storedKey = prefs.getString('gemini_api_key');
+    if (storedKey != null && storedKey.isNotEmpty) {
+      setState(() {
+        _apiKey = storedKey;
+        _apiKeyStored = true;
+        _messages.add(ChatMessage(
+          text: "Welcome! I'm your AgriChat Assistant. Feel free to ask a question or use one of the specialized AI tools below.",
+          isUser: false,
+        ));
+      });
+    }
+  }
+
+  Future<void> _saveApiKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('gemini_api_key', _apiKey);
+  }
+
+  Future<void> _handleApiKeySubmit() async {
+    if (_apiKey.trim().isEmpty) {
+      setState(() {
+        _error = 'Please enter a valid API key.';
+      });
+      return;
+    }
+
+    await _saveApiKey();
+    setState(() {
+      _apiKeyStored = true;
+      _error = '';
+      _messages.clear();
+      _messages.add(ChatMessage(
+        text: "Welcome! I'm your AgriChat Assistant. Feel free to ask a question or use one of the specialized AI tools below.",
+        isUser: false,
+      ));
+    });
+  }
+
+  Future<void> _getBotResponse(String userMessage) async {
+    setState(() {
+      _loading = true;
+      _error = '';
+    });
+
+    final conversation = _messages.map((msg) => {
+      'role': msg.isUser ? 'user' : 'model',
+      'parts': [{'text': msg.text}]
+    }).toList();
+    
+    conversation.add({
+      'role': 'user',
+      'parts': [{'text': userMessage}]
+    });
+
+    final systemInstruction = {
+      'parts': [{
+        'text': "You are a knowledgeable farming assistant specializing in crops. Provide advice, answer questions, and discuss topics related to agriculture, cultivation, harvesting, and crop management. Your tone should be helpful and expert."
+      }]
+    };
+
+    final apiUrl = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=$_apiKey';
+
+    try {
+      final response = await http.post(
+        Uri.parse(apiUrl),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'contents': conversation,
+          'systemInstruction': systemInstruction,
+        }),
+      );
+
+      if (!response.statusCode.toString().startsWith('2')) {
+        final errorData = jsonDecode(response.body);
+        throw Exception(errorData['error']?['message'] ?? 'Something went wrong with the API call.');
+      }
+
+      final result = jsonDecode(response.body);
+      final botResponse = result['candidates']?[0]?['content']?['parts']?[0]?['text'];
+
+      if (botResponse != null) {
+        setState(() {
+          _messages.add(ChatMessage(text: botResponse, isUser: false));
+        });
+        _scrollToBottom();
+      } else {
+        throw Exception("Couldn't get a valid response from the bot.");
+      }
+    } catch (err) {
+      setState(() {
+        _error = err.toString();
+        _messages.add(ChatMessage(
+          text: 'Error: ${err.toString()}',
+          isUser: false,
+          isError: true,
+        ));
+      });
+    } finally {
+      setState(() {
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _analyzeCropImage() async {
+    if (_imageBase64.isEmpty) return;
+    
+    setState(() {
+      _analyzing = true;
+      _analysis = '';
+      _error = '';
+    });
+
+    final apiUrl = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=$_apiKey';
+    final payload = {
+      'contents': [{
+        'role': 'user',
+        'parts': [
+          {'text': 'You are a plant pathologist. Analyze this image of a crop. Identify any potential diseases, pests, or nutrient deficiencies. Provide a detailed diagnosis and suggest actionable treatment plans. If the plant looks healthy, state that and offer general care tips.'},
+          {'inlineData': {'mimeType': 'image/jpeg', 'data': _imageBase64}}
+        ]
+      }]
+    };
+
+    try {
+      final response = await http.post(
+        Uri.parse(apiUrl),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+
+      if (!response.statusCode.toString().startsWith('2')) {
+        final errorData = jsonDecode(response.body);
+        throw Exception(errorData['error']?['message'] ?? 'Failed to analyze image.');
+      }
+
+      final result = jsonDecode(response.body);
+      final analysisResult = result['candidates']?[0]?['content']?['parts']?[0]?['text'];
+      
+      if (analysisResult != null) {
+        setState(() {
+          _analysis = analysisResult;
+        });
+      } else {
+        throw Exception("Could not get a valid analysis from the model.");
+      }
+    } catch (err) {
+      setState(() {
+        _error = err.toString();
+        _analysis = 'Error: ${err.toString()}';
+      });
+    } finally {
+      setState(() {
+        _analyzing = false;
+      });
+    }
+  }
+
+  Future<void> _generatePlantingSchedule() async {
+    if (_cropName.isEmpty || _location.isEmpty) {
+      setState(() {
+        _schedule = "Please enter both a crop and a location.";
+      });
+      return;
+    }
+
+    setState(() {
+      _generatingSchedule = true;
+      _schedule = '';
+      _error = '';
+    });
+
+    final now = DateTime.now();
+    final prompt = '''You are an expert agronomist providing tailored advice. Based on the current date, which is ${now.day}/${now.month}/${now.year}, generate a comprehensive planting and care schedule for growing '$_cropName' in '$_location'. Your schedule should be detailed and actionable for a farmer. Include the following sections: **Optimal Planting Window**, **Land Preparation**, **Sowing/Transplanting**, **Growth Stages & Care** (with timelines for germination, vegetative growth, flowering, and fruiting), **Watering Schedule**, **Fertilization Plan**, and **Pest & Disease Management** specific to the region. Use your knowledge and real-time data to provide the most accurate and relevant information. Format your response clearly with paragraphs and bolded headings.''';
+
+    await _makeGeminiRequest(
+      prompt: prompt,
+      onSuccess: (result) => setState(() => _schedule = result),
+      onError: (error) => setState(() => _schedule = 'Error: $error'),
+      onComplete: () => setState(() => _generatingSchedule = false),
+    );
+  }
+
+  Future<void> _getMarketAnalysis() async {
+    if (_marketCropName.isEmpty || _marketLocation.isEmpty) {
+      setState(() {
+        _marketAnalysis = "Please enter both a crop and a market location.";
+      });
+      return;
+    }
+
+    setState(() {
+      _generatingAnalysis = true;
+      _marketAnalysis = '';
+      _error = '';
+    });
+
+    final prompt = '''You are an agricultural market analyst. Based on the most recent, publicly available data, find the current wholesale market price for '$_marketCropName' in or near '$_marketLocation'. Provide the price range (minimum, maximum, and average if possible) and the date of the report. Also, include a brief one-paragraph summary of the recent price trend (e.g., stable, rising, falling) for this crop in the region.''';
+
+    await _makeGeminiRequest(
+      prompt: prompt,
+      onSuccess: (result) => setState(() => _marketAnalysis = result),
+      onError: (error) => setState(() => _marketAnalysis = 'Error: $error'),
+      onComplete: () => setState(() => _generatingAnalysis = false),
+    );
+  }
+
+  Future<void> _getWeatherAdvice() async {
+    if (_weatherLocation.isEmpty) {
+      setState(() {
+        _weatherReport = "Please enter a location.";
+      });
+      return;
+    }
+
+    setState(() {
+      _generatingReport = true;
+      _weatherReport = '';
+      _error = '';
+    });
+
+    final prompt = '''You are an expert agro-meteorologist. Find the 5-day weather forecast for '$_weatherLocation'. Based on this forecast, provide a summary and actionable advice for farmers in the area. Cover key farming activities like **Irrigation Planning**, **Pest & Disease Alerts**, **Fertilizer Application**, and **Harvesting/Planting Windows**. Explain *why* the forecast (e.g., high humidity, upcoming rain, dry spell) suggests these actions. Give practical, clear advice.''';
+
+    await _makeGeminiRequest(
+      prompt: prompt,
+      onSuccess: (result) => setState(() => _weatherReport = result),
+      onError: (error) => setState(() => _weatherReport = 'Error: $error'),
+      onComplete: () => setState(() => _generatingReport = false),
+    );
+  }
+
+  Future<void> _getFertilizerCalculation() async {
+    if (_fertilizerCrop.isEmpty || _growthStage.isEmpty || _area.isEmpty) {
+      setState(() {
+        _calculation = "Please fill in all fields: crop, growth stage, and area.";
+      });
+      return;
+    }
+
+    setState(() {
+      _calculating = true;
+      _calculation = '';
+      _error = '';
+    });
+
+    final prompt = '''You are an agricultural scientist specializing in soil science and crop nutrition. A farmer needs a fertilizer recommendation. Based on the following information:
+
+- Crop: '$_fertilizerCrop'
+- Current Growth Stage: '$_growthStage'
+- Area to Cover: '$_area'
+
+Provide a detailed and practical fertilizer plan. Your response should include:
+1. **Recommended NPK Ratio:** State the ideal Nitrogen (N), Phosphorus (P), and Potassium (K) ratio for this specific crop and stage.
+2. **Application Rates:** Calculate the total amount of N, P, and K needed in kilograms for the specified area.
+3. **Common Fertilizer Suggestions:** Recommend common, readily available fertilizers (like Urea, DAP, MOP) that can be combined to meet these requirements. Show the calculation for how much of each fertilizer is needed.
+4. **Application Instructions:** Provide clear, step-by-step instructions on how to apply the fertilizer safely and effectively.
+
+Format the response with clear headings, bold text, and paragraphs for easy readability.''';
+
+    await _makeGeminiRequest(
+      prompt: prompt,
+      onSuccess: (result) => setState(() => _calculation = result),
+      onError: (error) => setState(() => _calculation = 'Error: $error'),
+      onComplete: () => setState(() => _calculating = false),
+    );
+  }
+
+  Future<void> _getSimplifiedData() async {
+    if (_appDataText.trim().isEmpty) {
+      setState(() {
+        _simplifiedData = "Please paste the data from your app into the text area.";
+      });
+      return;
+    }
+
+    setState(() {
+      _simplifying = true;
+      _simplifiedData = '';
+      _error = '';
+    });
+
+    final prompt = '''You are an expert agricultural advisor skilled at explaining complex data to farmers in simple, non-technical language. A farmer has provided data from their farm management app. Your task is to simplify it.
+
+Here is the data:
+---BEGIN DATA---
+$_appDataText
+---END DATA---
+
+Please provide a simple, clear explanation of what this data means. Avoid jargon. Use analogies if they help. Start with the most important conclusion first, then explain the details. Your goal is to give the farmer actionable insights they can use immediately. Format the response for maximum clarity using bold headings, paragraphs, and bullet points.''';
+
+    await _makeGeminiRequest(
+      prompt: prompt,
+      onSuccess: (result) => setState(() => _simplifiedData = result),
+      onError: (error) => setState(() => _simplifiedData = 'Error: $error'),
+      onComplete: () => setState(() => _simplifying = false),
+    );
+  }
+
+  Future<void> _makeGeminiRequest({
+    required String prompt,
+    required Function(String) onSuccess,
+    required Function(String) onError,
+    required VoidCallback onComplete,
+  }) async {
+    final apiUrl = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=$_apiKey';
+    final payload = {
+      'contents': [
+        {
+          'parts': [{'text': prompt}]
+        }
+      ],
+      'tools': [
+        {"google_search": {}}
+      ],
+    };
+
+    try {
+      final response = await http.post(
+        Uri.parse(apiUrl),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+
+      if (!response.statusCode.toString().startsWith('2')) {
+        final errorData = jsonDecode(response.body);
+        throw Exception(errorData['error']?['message'] ?? 'API request failed.');
+      }
+
+      final result = jsonDecode(response.body);
+      final resultText = result['candidates']?[0]?['content']?['parts']?[0]?['text'];
+      
+      if (resultText != null) {
+        onSuccess(resultText);
+      } else {
+        throw Exception("Could not get a valid response from the model.");
+      }
+    } catch (err) {
+      onError(err.toString());
+    } finally {
+      onComplete();
+    }
+  }
+
+  Future<void> _pickImage() async {
+    final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
+    if (image != null) {
+      final File imageFile = File(image.path);
+      final Uint8List imageBytes = await imageFile.readAsBytes();
+      final String base64Image = base64Encode(imageBytes);
+      
+      setState(() {
+        _selectedImage = imageFile;
+        _imageBase64 = base64Image;
+        _isModalOpen = true;
+        _analysis = '';
+      });
+    }
+  }
+
+  void _handleSend() {
+    if (_inputController.text.trim().isNotEmpty && !_loading) {
+      final userMessage = ChatMessage(text: _inputController.text, isUser: true);
+      setState(() {
+        _messages.add(userMessage);
+      });
+      _getBotResponse(_inputController.text);
+      _inputController.clear();
+      _scrollToBottom();
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_apiKeyStored) {
+      return _buildApiKeyScreen();
+    }
+    return _buildChatScreen();
+  }
+
+  Widget _buildApiKeyScreen() {
+    return Scaffold(
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              AppTheme.primaryGreen.withOpacity(0.1),
+              AppTheme.darkSlate,
+            ],
+          ),
+        ),
+        child: Center(
+          child: Card(
+            margin: const EdgeInsets.all(24),
+            elevation: 8,
+            color: AppTheme.cardBackground,
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.agriculture,
+                    size: 64,
+                    color: AppTheme.primaryBlue,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'AgriChat Assistant',
+                    style: const TextStyle(
+                      color: AppTheme.darkSlate,
+                      fontSize: 28,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Your AI Farming Companion',
+                    style: AppTheme.bodyStyle.copyWith(
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 32),
+                  TextField(
+                    onChanged: (value) => _apiKey = value,
+                    obscureText: true,
+                    style: AppTheme.bodyStyle.copyWith(color: AppTheme.textPrimary),
+                    decoration: InputDecoration(
+                      hintText: 'Your Google AI API Key',
+                      hintStyle: AppTheme.bodyStyle.copyWith(
+                        color: AppTheme.textSecondary,
+                      ),
+                      filled: true,
+                      fillColor: AppTheme.inputBackground,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: AppTheme.borderColor),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: AppTheme.borderColor),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: AppTheme.primaryGreen, width: 2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: _handleApiKeySubmit,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primaryGreen,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: const Text(
+                        'Start Chatting',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  if (_error.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      _error,
+                      style: AppTheme.bodyStyle.copyWith(color: AppTheme.errorColor),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChatScreen() {
+    return Scaffold(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      appBar: AppBar(
+        title: const Text('AgriChat Assistant'),
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        foregroundColor: Theme.of(context).colorScheme.onPrimary,
+        elevation: 0,
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.all(16),
+              itemCount: _messages.length + (_loading ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (_loading && index == _messages.length) {
+                  return _buildLoadingIndicator();
+                }
+                return _buildMessageBubble(_messages[index]);
+              },
+            ),
+          ),
+          _buildInputArea(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(ChatMessage message) {
+    final isUser = message.isUser;
+    final isError = message.isError;
+    
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.8,
+        ),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isUser 
+            ? Theme.of(context).colorScheme.primary
+            : isError 
+              ? Theme.of(context).colorScheme.error
+              : Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Text(
+          message.text,
+          style: AppTheme.bodyStyle.copyWith(
+            color: isUser || isError ? Theme.of(context).colorScheme.onPrimary : Theme.of(context).colorScheme.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLoadingIndicator() {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Theme.of(context).colorScheme.primary),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              'Thinking...',
+              style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInputArea() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(
+          top: BorderSide(color: Theme.of(context).colorScheme.outline, width: 1),
+        ),
+      ),
+      child: Column(
+        children: [
+          // AI Tools Row
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildToolButton(
+                  icon: Icons.camera_alt,
+                  label: 'Crop Doctor',
+                  onTap: _pickImage,
+                ),
+                _buildToolButton(
+                  icon: Icons.schedule,
+                  label: 'Planting Schedule',
+                  onTap: () => setState(() => _isSchedulerOpen = true),
+                ),
+                _buildToolButton(
+                  icon: Icons.trending_up,
+                  label: 'Market Watch',
+                  onTap: () => setState(() => _isMarketWatchOpen = true),
+                ),
+                _buildToolButton(
+                  icon: Icons.cloud,
+                  label: 'Weather Advisor',
+                  onTap: () => setState(() => _isWeatherAdvisorOpen = true),
+                ),
+                _buildToolButton(
+                  icon: Icons.science,
+                  label: 'Fertilizer Calc',
+                  onTap: () => setState(() => _isFertilizerCalcOpen = true),
+                ),
+                _buildToolButton(
+                  icon: Icons.description,
+                  label: 'Data Simplifier',
+                  onTap: () => setState(() => _isDataSimplifierOpen = true),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Text Input Row
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _inputController,
+                  style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+                  decoration: InputDecoration(
+                    hintText: 'Ask a question or use an AI tool...',
+                    hintStyle: AppTheme.bodyStyle.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    filled: true,
+                    fillColor: Theme.of(context).colorScheme.surfaceVariant,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide.none,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                  ),
+                  onSubmitted: (_) => _handleSend(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FloatingActionButton(
+                onPressed: _loading ? null : _handleSend,
+                backgroundColor: _loading ? Theme.of(context).colorScheme.onSurfaceVariant : Theme.of(context).colorScheme.primary,
+                mini: true,
+                child: Icon(
+                  Icons.send,
+                  color: Theme.of(context).colorScheme.onPrimary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildToolButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: Theme.of(context).colorScheme.primary, size: 20),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                style: AppTheme.captionStyle.copyWith(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontSize: 10,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCropDoctorModal() {
+    if (!_isModalOpen) return const SizedBox.shrink();
+    
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.9,
+          maxWidth: MediaQuery.of(context).size.width * 0.9,
+        ),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(16),
+                  topRight: Radius.circular(16),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.science, color: Theme.of(context).colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Crop Doctor Analysis',
+                      style: AppTheme.headlineStyle.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontSize: 20,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => setState(() {
+                      _isModalOpen = false;
+                      _selectedImage = null;
+                      _imageBase64 = '';
+                      _analysis = '';
+                      _analyzing = false;
+                    }),
+                    icon: Icon(Icons.close, color: AppTheme.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            // Content
+            Expanded(
+              child: Row(
+                children: [
+                  // Image preview
+                  if (_selectedImage != null)
+                    Expanded(
+                      flex: 1,
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            _selectedImage!,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ),
+                    ),
+                  // Analysis result
+                  Expanded(
+                    flex: 1,
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      child: _analysis.isEmpty
+                        ? Center(
+                            child: ElevatedButton(
+                              onPressed: _analyzing ? null : _analyzeCropImage,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Theme.of(context).colorScheme.primary,
+                                foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 16,
+                                ),
+                              ),
+                              child: _analyzing
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Text('Analyzing...'),
+                                    ],
+                                  )
+                                : const Text('Analyze This Image'),
+                            ),
+                          )
+                        : SingleChildScrollView(
+                            child: Text(
+                              _analysis,
+                              style: AppTheme.bodyStyle.copyWith(
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
+                            ),
+                          ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFeatureModal({
+    required String title,
+    required IconData icon,
+    required bool isOpen,
+    required VoidCallback onClose,
+    required Widget content,
+  }) {
+    if (!isOpen) return const SizedBox.shrink();
+    
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.8,
+          maxWidth: MediaQuery.of(context).size.width * 0.9,
+        ),
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Theme.of(context).colorScheme.primary.withOpacity(0.3)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(16),
+                  topRight: Radius.circular(16),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(icon, color: Theme.of(context).colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: AppTheme.headlineStyle.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        fontSize: 20,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: onClose,
+                    icon: Icon(Icons.close, color: AppTheme.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            // Content
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: content,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSchedulerContent() {
+    if (_schedule.isNotEmpty) {
+      return SingleChildScrollView(
+        child: Text(
+          _schedule,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+        ),
+      );
+    }
+    
+    return Column(
+      children: [
+        TextField(
+          onChanged: (value) => _cropName = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Tomatoes',
+            labelText: 'Crop Name',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          onChanged: (value) => _location = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Mambakkam, Tamil Nadu',
+            labelText: 'Location',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _generatingSchedule ? null : _generatePlantingSchedule,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+            child: _generatingSchedule
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Generating Schedule...'),
+                  ],
+                )
+              : const Text('Generate Schedule'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMarketContent() {
+    if (_marketAnalysis.isNotEmpty) {
+      return SingleChildScrollView(
+        child: Text(
+          _marketAnalysis,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+        ),
+      );
+    }
+    
+    return Column(
+      children: [
+        TextField(
+          onChanged: (value) => _marketCropName = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Paddy Rice',
+            labelText: 'Crop Name',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          onChanged: (value) => _marketLocation = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Koyambedu Market, Chennai',
+            labelText: 'Market Location',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _generatingAnalysis ? null : _getMarketAnalysis,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+            child: _generatingAnalysis
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Getting Prices...'),
+                  ],
+                )
+              : const Text('Get Market Prices'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWeatherContent() {
+    if (_weatherReport.isNotEmpty) {
+      return SingleChildScrollView(
+        child: Text(
+          _weatherReport,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+        ),
+      );
+    }
+    
+    return Column(
+      children: [
+        TextField(
+          onChanged: (value) => _weatherLocation = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Mambakkam, Tamil Nadu',
+            labelText: 'Location',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _generatingReport ? null : _getWeatherAdvice,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+            child: _generatingReport
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Getting Forecast...'),
+                  ],
+                )
+              : const Text('Get Weather Advice'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFertilizerContent() {
+    if (_calculation.isNotEmpty) {
+      return SingleChildScrollView(
+        child: Text(
+          _calculation,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+        ),
+      );
+    }
+    
+    return Column(
+      children: [
+        TextField(
+          onChanged: (value) => _fertilizerCrop = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Rice',
+            labelText: 'Crop Name',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          onChanged: (value) => _growthStage = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., Tillering',
+            labelText: 'Growth Stage',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          onChanged: (value) => _area = value,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+          decoration: InputDecoration(
+            hintText: 'e.g., 2 acres',
+            labelText: 'Area',
+            filled: true,
+            fillColor: Theme.of(context).colorScheme.surfaceVariant,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _calculating ? null : _getFertilizerCalculation,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+            child: _calculating
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Calculating...'),
+                  ],
+                )
+              : const Text('Calculate Fertilizer'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDataSimplifierContent() {
+    if (_simplifiedData.isNotEmpty) {
+      return SingleChildScrollView(
+        child: Text(
+          _simplifiedData,
+          style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+        ),
+      );
+    }
+    
+    return Column(
+      children: [
+        Expanded(
+          child: TextField(
+            onChanged: (value) => _appDataText = value,
+            maxLines: null,
+            expands: true,
+            textAlignVertical: TextAlignVertical.top,
+            style: AppTheme.bodyStyle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+            decoration: InputDecoration(
+              hintText: 'Paste your complex farm data here (e.g., sensor readings, yield reports, soil tests)...',
+              labelText: 'Farm Data',
+              filled: true,
+              fillColor: Theme.of(context).colorScheme.surfaceVariant,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
+              ),
+              alignLabelWithHint: true,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton(
+            onPressed: _simplifying ? null : _getSimplifiedData,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.primary,
+              foregroundColor: Theme.of(context).colorScheme.onPrimary,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+            child: _simplifying
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('Simplifying...'),
+                  ],
+                )
+              : const Text('Simplify Data'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppTheme.backgroundDark,
+      body: Stack(
+        children: [
+          if (!_apiKeyStored) _buildApiKeyScreen() else _buildChatScreen(),
+          // Modals
+          _buildCropDoctorModal(),
+          _buildFeatureModal(
+            title: 'Planting Scheduler',
+            icon: Icons.schedule,
+            isOpen: _isSchedulerOpen,
+            onClose: () => setState(() {
+              _isSchedulerOpen = false;
+              _cropName = '';
+              _location = '';
+              _schedule = '';
+              _generatingSchedule = false;
+            }),
+            content: _buildSchedulerContent(),
+          ),
+          _buildFeatureModal(
+            title: 'Market Watch',
+            icon: Icons.trending_up,
+            isOpen: _isMarketWatchOpen,
+            onClose: () => setState(() {
+              _isMarketWatchOpen = false;
+              _marketCropName = '';
+              _marketLocation = '';
+              _marketAnalysis = '';
+              _generatingAnalysis = false;
+            }),
+            content: _buildMarketContent(),
+          ),
+          _buildFeatureModal(
+            title: 'Smart Weather Advisor',
+            icon: Icons.cloud,
+            isOpen: _isWeatherAdvisorOpen,
+            onClose: () => setState(() {
+              _isWeatherAdvisorOpen = false;
+              _weatherLocation = '';
+              _weatherReport = '';
+              _generatingReport = false;
+            }),
+            content: _buildWeatherContent(),
+          ),
+          _buildFeatureModal(
+            title: 'Fertilizer Calculator',
+            icon: Icons.science,
+            isOpen: _isFertilizerCalcOpen,
+            onClose: () => setState(() {
+              _isFertilizerCalcOpen = false;
+              _fertilizerCrop = '';
+              _growthStage = '';
+              _area = '';
+              _calculation = '';
+              _calculating = false;
+            }),
+            content: _buildFertilizerContent(),
+          ),
+          _buildFeatureModal(
+            title: 'Data Simplifier',
+            icon: Icons.description,
+            isOpen: _isDataSimplifierOpen,
+            onClose: () => setState(() {
+              _isDataSimplifierOpen = false;
+              _appDataText = widget.initialDataForSimplifier ?? '';
+              _simplifiedData = '';
+              _simplifying = false;
+            }),
+            content: _buildDataSimplifierContent(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _inputController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+}
+
+class ChatMessage {
+  final String text;
+  final bool isUser;
+  final bool isError;
+
+  ChatMessage({
+    required this.text,
+    required this.isUser,
+    this.isError = false,
+  });
+}
